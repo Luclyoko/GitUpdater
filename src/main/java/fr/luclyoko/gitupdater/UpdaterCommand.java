@@ -14,7 +14,7 @@ import java.util.stream.Collectors;
  */
 class UpdaterCommand {
 
-    private static final List<String> SUB = Arrays.asList("check", "update", "branch", "list", "auto", "info", "token");
+    private static final List<String> SUB = Arrays.asList("check", "update", "hotswap", "branch", "list", "auto", "info", "token");
 
     private final GitUpdater updater;
     private final UpdaterConfig config;
@@ -40,6 +40,7 @@ class UpdaterCommand {
         switch (args[0].toLowerCase()) {
             case "check": check(sender); break;
             case "update": update(sender); break;
+            case "hotswap": hotswap(sender); break;
             case "branch": branch(sender, args); break;
             case "auto": auto(sender, args); break;
             case "list": list(sender); break;
@@ -73,6 +74,7 @@ class UpdaterCommand {
         s.sendMessage(GitUpdater.prefix(name) + "Commandes :");
         s.sendMessage(cmd + "check" + sep + "vérifier les mises à jour");
         s.sendMessage(cmd + "update" + sep + "installer la dernière version");
+        s.sendMessage(cmd + "hotswap" + sep + "appliquer un fix sans redémarrer (corps de méthodes)");
         s.sendMessage(cmd + "branch <nom>" + sep + "changer de branche");
         s.sendMessage(cmd + "list" + sep + "voir les branches");
         s.sendMessage(cmd + "auto <on|off|interval <s>>" + sep + "mise à jour auto");
@@ -115,6 +117,16 @@ class UpdaterCommand {
         }
         send(s, ChatColor.YELLOW + "Téléchargement..." + ChatColor.GRAY + " (" + branchName() + ")");
         updater.performUpdate();
+    }
+
+    private void hotswap(CommandSender s) {
+        if (updater.isUpdating()) {
+            send(s, ChatColor.YELLOW + "Mise à jour déjà en cours...");
+            return;
+        }
+        if (updater.performHotswap()) {
+            send(s, ChatColor.YELLOW + "Téléchargement pour hotswap..." + ChatColor.GRAY + " (" + branchName() + ")");
+        }
     }
 
     private void branch(CommandSender s, String[] args) {

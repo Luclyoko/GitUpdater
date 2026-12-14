@@ -1,6 +1,6 @@
 # GitUpdater
 
-Plugin Bukkit 1.8.8 (et lib) qui met à jour d'autres plugins depuis les releases GitHub, via une seule commande pour tous : `/gitupdater <plugin> check|update|branch|list|auto|info|token`, ou `/gitupdater all check|update|branch <nom>` pour vérifier, mettre à jour ou changer de branche tous les plugins d'un coup (alias `/gup`, permission `gitupdater.admin`, op par défaut).
+Plugin Bukkit 1.8.8 (et lib) qui met à jour d'autres plugins depuis les releases GitHub, via une seule commande pour tous : `/gitupdater <plugin> check|update|hotswap|branch|list|auto|info|token`, ou `/gitupdater all check|update|branch <nom>` pour vérifier, mettre à jour ou changer de branche tous les plugins d'un coup (alias `/gup`, permission `gitupdater.admin`, op par défaut).
 
 ## Installation sur le serveur
 
@@ -12,7 +12,7 @@ Copier `GitUpdater-<version>.jar` (`./gradlew build`, jar dans `build/libs/`) da
 
 ```gradle
 repositories { maven { url 'https://jitpack.io' } }
-dependencies { compileOnly 'com.github.Luclyoko:GitUpdater:1.2.1' }  // 1.0.0 = tag git
+dependencies { compileOnly 'com.github.Luclyoko:GitUpdater:1.3.0' }  // 1.0.0 = tag git
 ```
 
 `plugin.yml` : `depend: [GitUpdater]`
@@ -28,6 +28,27 @@ Options (`UpdaterOptions`) : `installDir`, `defaultBranch` (`master`), `releaseT
 La config de chaque plugin est dans `plugins/GitUpdater/<nom du plugin>.yml` (le `name` du `plugin.yml`), tout au même endroit : branche, auto-update, intervalle en secondes, dernier commit, token.
 
 Au démarrage, `start()` vérifie le setup et la console renvoie vers la section ci-dessous correspondant au problème.
+
+## Hotswap (fix en pleine partie)
+
+`/gup <plugin> hotswap` (ou `/gup hotswap <plugin>`) télécharge la dernière version comme `update`, puis remplace à chaud le bytecode des classes modifiées (`Instrumentation#redefineClasses`) : pas de redémarrage, l'état est conservé (objets, champs statiques, rôles, cooldowns...). Le jar est aussi installé sur disque pour le prochain redémarrage.
+
+Installation, une seule fois : au premier démarrage GitUpdater écrit `plugins/GitUpdater/agent.jar`, puis ajouter l'agent en tête des flags de `start.sh` et redémarrer :
+
+```bash
+FLAGS="-javaagent:plugins/GitUpdater/agent.jar -XX:+UseG1GC ..."
+```
+
+L'agent est un jar à part : le jar du plugin passé en `-javaagent` irait dans le classpath système et Bukkit refuserait de charger GitUpdater. Le fichier doit exister avant d'ajouter le flag, sinon la JVM ne démarre pas.
+
+Seul le **corps des méthodes** peut changer. Le hotswap est refusé en entier (rien n'est modifié en jeu, la raison s'affiche) si le nouveau jar :
+- ajoute ou supprime un champ, une méthode, une constante d'enum, change une signature, des modificateurs, la classe parente ou les interfaces ;
+- ajoute ou déplace une **lambda** (javac numérote `lambda$methode$N`, la numérotation se décale) : piège le plus fréquent ;
+- ajoute une classe, y compris une classe anonyme (`new BukkitRunnable() {...}`) : le classloader garde l'ancien jar ouvert et ne la trouverait jamais.
+
+Les initialiseurs statiques ne sont pas réexécutés. Les classes modifiées pas encore chargées sont chargées (sans initialisation) puis redéfinies, sinon elles viendraient de l'ancien jar resté ouvert. Le tout passe en un seul appel : soit tout est appliqué, soit rien.
+
+La comparaison se fait avec le bytecode réellement chargé (gardé en mémoire avant la première installation), donc un hotswap reste possible après un `update` classique, une mise à jour auto ou un hotswap refusé : corriger, pousser, relancer `hotswap`. Prévu pour Linux (le jar remplacé reste lisible par le classloader, qui garde l'ancien fichier ouvert) ; sous Windows le jar ouvert ne peut pas être remplacé.
 
 ## Configuration GitHub Actions
 

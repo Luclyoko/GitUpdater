@@ -5,6 +5,8 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -17,8 +19,29 @@ import java.util.stream.Collectors;
  */
 public class GitUpdaterPlugin extends JavaPlugin {
 
+    /** Jar de l'agent du hotswap, écrit au démarrage : {@code -javaagent:plugins/GitUpdater/agent.jar}. */
+    static String agentJar() {
+        return "plugins/GitUpdater/agent.jar";
+    }
+
+    @Override
+    public void onEnable() {
+        try {
+            Hotswap.writeAgentJar(new File(getDataFolder(), "agent.jar"));
+        } catch (IOException e) {
+            getLogger().warning("Écriture de l'agent du hotswap impossible: " + e.getMessage());
+        }
+        if (Hotswap.instrumentation() == null) {
+            getLogger().info("Hotswap désactivé, pour l'activer lancez le serveur avec -javaagent:" + agentJar());
+        }
+    }
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        // /gup hotswap <plugin> == /gup <plugin> hotswap
+        if (args.length == 2 && args[0].equalsIgnoreCase("hotswap")) {
+            args = new String[]{args[1], "hotswap"};
+        }
         if (args.length == 2 && args[0].equalsIgnoreCase("all")
                 && (args[1].equalsIgnoreCase("check") || args[1].equalsIgnoreCase("update"))) {
             boolean install = args[1].equalsIgnoreCase("update");

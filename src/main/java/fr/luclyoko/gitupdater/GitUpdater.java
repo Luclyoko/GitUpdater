@@ -9,11 +9,13 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.io.*;
+import java.lang.instrument.Instrumentation;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -37,6 +39,10 @@ public class GitUpdater {
     private final String userAgent;
     private BukkitTask updateTask;
     private volatile boolean updating = false;
+    /** Bytecode chargé par le serveur (capturé avant la première installation), base de comparaison du hotswap. */
+    private Map<String, byte[]> running;
+    /** Jar d'où le serveur a chargé le plugin, null s'il était introuvable lors de la capture. */
+    private File runningJar;
 
     public GitUpdater(JavaPlugin plugin, UpdaterOptions options) {
         this.plugin = plugin;
@@ -229,6 +235,28 @@ public class GitUpdater {
     }
 
     public void performUpdate() {
+        update(null);
+    }
+
+    /**
+     * Comme {@link #performUpdate()}, puis redéfinit à chaud les classes modifiées (corps de méthodes seulement),
+     * sans redémarrage et sans perte d'état. Le jar est installé dans tous les cas pour le prochain redémarrage.
+     *
+     * @return false si le hotswap n'a pas pu démarrer (raison envoyée aux admins)
+     */
+    public boolean performHotswap() {
+        Instrumentation inst = Hotswap.instrumentation();
+        if (inst == null || !inst.isRedefineClassesSupported()) {
+            notifyAdmins(ChatColor.RED + "✗ Agent non chargé" + ChatColor.GRAY + " : ajoutez " + ChatColor.AQUA + "-javaagent:"
+                    + GitUpdaterPlugin.agentJar() + ChatColor.GRAY + " au lancement du serveur.");
+            return false;
+        }
+        update(inst);
+        return true;
+    }
+
+    /** @param inst non null pour un hotswap */
+    private void update(Instrumentation inst) {
         if (updating) {
             return;
         }
@@ -251,14 +279,44 @@ public class GitUpdater {
                 if (jar == null) jar = downloadFromActions(branch, commit);
                 if (jar == null) throw new IOException("Impossible de récupérer le JAR");
 
+                // Avant la première installation, le jar sur disque est celui qui tourne : on le garde en mémoire
+                if (running == null) {
+                    try {
+                        runningJar = currentJar();
+                        running = Hotswap.read(runningJar);
+                    } catch (IOException e) {
+                        running = Collections.emptyMap();
+                    }
+                }
+                if (inst != null && runningJar == null) {
+                    throw new IOException("jar chargé introuvable (" + options.jarPrefix + "*.jar dans " + options.installDir + "), redémarrez puis réessayez");
+                }
+                Hotswap.Result swap = inst == null ? null : Hotswap.swap(inst, running, runningJar, jar);
                 installJar(jar, branch);
                 if (commit != null) {
                     config.setLastCommit(commit);
                 }
 
-                notifyAdmins(ChatColor.GREEN + "✓ Mis à jour " + ChatColor.GRAY + "(" + ChatColor.AQUA + branch
-                        + (commit != null ? ChatColor.DARK_GRAY + " @ " + ChatColor.AQUA + shortSha(commit) : "")
-                        + ChatColor.GRAY + "), redémarrez le serveur pour l'appliquer.");
+                String version = ChatColor.GRAY + "(" + ChatColor.AQUA + branch
+                        + (commit != null ? ChatColor.DARK_GRAY + " @ " + ChatColor.AQUA + shortSha(commit) : "") + ChatColor.GRAY + ")";
+                if (swap == null) {
+                    notifyAdmins(ChatColor.GREEN + "✓ Mis à jour " + version + ", redémarrez le serveur pour l'appliquer.");
+                } else if (swap.refused.isEmpty()) {
+                    notifyAdmins(ChatColor.GREEN + "✓ Hotswap " + version + " : " + ChatColor.AQUA + swap.redefined + ChatColor.GRAY
+                            + " classe(s) redéfinie(s), " + swap.unchanged + " inchangée(s).");
+                    for (String s : swap.skipped) {
+                        plugin.getLogger().warning("Hotswap, classe ignorée : " + s);
+                        notifyAdmins(ChatColor.YELLOW + "Ignorée : " + ChatColor.GRAY + s);
+                    }
+                } else {
+                    notifyAdmins(ChatColor.RED + "✗ Hotswap refusé" + ChatColor.GRAY + ", rien n'a été modifié en jeu :");
+                    for (int i = 0; i < swap.refused.size(); i++) {
+                        plugin.getLogger().warning("Hotswap refusé : " + swap.refused.get(i));
+                        if (i < 5) notifyAdmins(ChatColor.GRAY + "- " + swap.refused.get(i));
+                    }
+                    if (swap.refused.size() > 5) notifyAdmins(ChatColor.GRAY + "... (" + (swap.refused.size() - 5) + " de plus en console)");
+                    notifyAdmins("Jar installé " + version + ", redémarrez le serveur pour l'appliquer.");
+                }
             } catch (Exception e) {
                 plugin.getLogger().severe("Erreur mise à jour: " + e.getMessage());
                 e.printStackTrace();
@@ -267,6 +325,15 @@ public class GitUpdater {
                 updating = false;
             }
         });
+    }
+
+    /** Le jar installé dans installDir. */
+    private File currentJar() throws IOException {
+        File[] jars = options.installDir.listFiles((d, name) -> name.startsWith(options.jarPrefix) && name.endsWith(".jar"));
+        if (jars == null || jars.length != 1) {
+            throw new IOException("jar actuel introuvable ou en double (" + options.jarPrefix + "*.jar dans " + options.installDir + ")");
+        }
+        return jars[0];
     }
 
     // ---------------------------------------------------------------- téléchargement
